@@ -5,7 +5,7 @@
 //   • typos, missing provinces and layout changes are refused instead of published.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { build, checkAgainst, checkLimits, parseLimits, parseQuebec, parseRates, validate } from './update.mjs';
+import { build, checkAgainst, checkLimits, parseLimits, parseQuebec, parseRates, parseTaxTipsQuebec, validate } from './update.mjs';
 
 const base = JSON.parse(readFileSync('tax-tables.json', 'utf8'));
 const latest = Object.keys(base.years).sort().at(-1);
@@ -32,8 +32,20 @@ const limitsPage = (t) => `<table><tr><th>Year</th><th>MP limit</th><th>RRSP&nbs
 const qcPage = (year, brackets) => `<h1>Income tax rates for ${year}</h1><table><tr><th>Taxable income</th><th>Rate</th></tr>${brackets.map(([top, r], i) =>
   `<tr><td>${i === 0 ? `${fmt(top)} or less` : top === null ? `More than ${fmt(brackets[i - 1][0])}` : `More than ${fmt(brackets[i - 1][0])} but not more than ${fmt(top)}`}</td><td>${pctS(r)}</td></tr>`).join('')}</table>`;
 
+// TaxTips puts two years side by side; brackets read "first $X", "over $A up to $B", "over $A".
+const taxTipsPage = (years) => {
+  const ys = Object.keys(years).sort().reverse();
+  const n = Math.max(...ys.map((y) => years[y].brackets.length));
+  const cell = (b, i) => { if (!b[i]) return '<td></td><td></td>'; const [top, r] = b[i];
+    const t = i === 0 ? `first ${fmt(top)}` : top === null ? `over ${fmt(b[i - 1][0])}` : `over ${fmt(b[i - 1][0])} up to ${fmt(top)}`;
+    return `<td class="center">${t}</td><td class="center">${pctS(r)}</td>`; };
+  const rows = Array.from({ length: n }, (_, i) => `<tr>${ys.map((y) => cell(years[y].brackets, i)).join('')}</tr>`).join('\n');
+  return `<table class="tax-table"><caption>Quebec Tax Rates ${ys.join(' and ')} - TaxTips.ca</caption><thead><tr>${ys.map((y) => `<th>${y} Taxable Income</th><th>${y} Tax Rates</th>`).join('')}</tr></thead><tbody>\uFEFF${rows}</tbody></table>` +
+    `<table><caption>Quebec Basic Personal Amount ${ys.join(' and ')}</caption><thead><tr>${ys.map((y) => `<th>${y} Personal Amount</th><th>${y} Tax Rate</th>`).join('')}</tr></thead><tbody><tr>${ys.map((y) => `<td>${fmt(years[y].bpa)}</td><td>14.00%</td>`).join('')}</tr></tbody></table>`;
+};
+
 const run = (rates, limits, qc, current = base) => {
-  const r = parseRates(rates), l = parseLimits(limits), q = qc ? parseQuebec(qc) : null;
+  const r = parseRates(rates), l = parseLimits(limits), q = typeof qc === 'object' ? qc : qc ? parseQuebec(qc) : null;
   const { tables, prevYear } = build(current, r, l, q);
   checkAgainst(current.years[prevYear], tables.years[String(r.year)], String(r.year));
   checkLimits(current, tables);
@@ -59,6 +71,17 @@ assert.ok(Math.abs(a.years[String(Y + 1)].federal.bpa / cur.federal.bpa - 1.025)
 const b = run(ratesPage(nextYear, Y + 1), limitsPage(lim), qcPage(Y + 1, up(cur.provinces.QC.brackets)), a);
 assert.deepEqual(b.years[String(Y + 1)].provinces.QC.brackets, up(cur.provinces.QC.brackets), 'Quebec replaced once published');
 assert.equal(b.estimated, undefined, 'estimate note cleared');
+
+// 2b. Revenu Québec turns the updater away, so Quebec comes from TaxTips, basic personal amount included.
+const qcNext = { brackets: up(cur.provinces.QC.brackets), bpa: Math.round(cur.provinces.QC.bpa * 1.03) };
+const tt = taxTipsPage({ [Y + 1]: qcNext, [Y]: { brackets: cur.provinces.QC.brackets, bpa: cur.provinces.QC.bpa } });
+assert.deepEqual(parseTaxTipsQuebec(tt, Y), { year: Y, brackets: cur.provinces.QC.brackets, bpa: cur.provinces.QC.bpa, source: 'TaxTips.ca' }, 'TaxTips this year');
+assert.equal(parseTaxTipsQuebec(tt, Y + 2), null, 'TaxTips without that year');
+const c = run(ratesPage(nextYear, Y + 1), limitsPage(lim), parseTaxTipsQuebec(tt, Y + 1));
+assert.deepEqual(c.years[String(Y + 1)].provinces.QC.brackets, qcNext.brackets, 'Quebec from TaxTips');
+assert.equal(c.years[String(Y + 1)].provinces.QC.bpa, qcNext.bpa, 'Quebec BPA from TaxTips');
+assert.equal(c.estimated, undefined, 'no estimate needed');
+assert.throws(() => parseTaxTipsQuebec('<p>moved</p>', Y), Error, 'TaxTips layout changed');
 
 // 3. Things that must be refused.
 const refuse = (why, fn) => assert.throws(fn, Error, why);

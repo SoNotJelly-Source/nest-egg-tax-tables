@@ -4,6 +4,8 @@
 //   CRA "Current year tax rates and income brackets"  → federal + 12 provinces/territories brackets
 //   CRA "MP, DB, RRSP, DPSP, ALDA, TFSA limits…"      → RRSP dollar limits, TFSA limits
 //   Revenu Québec "Income tax rates"                   → Quebec brackets
+//   TaxTips.ca "Quebec tax rates" (taxrates/qc.htm)     → Quebec brackets and basic personal amount, used when
+//     Revenu Québec's site turns automated readers away (it shows them a bot check, which we never try to get past)
 // Figures those pages don't carry (basic personal amounts, Ontario surtax thresholds, phase-outs) are carried
 // forward from the previous year and indexed by how much that province's own first bracket moved.
 //
@@ -19,6 +21,7 @@ const URLS = {
   rates: 'https://www.canada.ca/en/revenue-agency/services/tax/individuals/tax-rates-brackets/current-year.html',
   limits: 'https://www.canada.ca/en/revenue-agency/services/tax/registered-plans-administrators/pspa/mp-rrsp-dpsp-tfsa-limits-ympe.html',
   qc: 'https://www.revenuquebec.ca/en/citizens/income-tax-return/completing-your-income-tax-return/income-tax-rates/',
+  qcTaxTips: 'https://www.taxtips.ca/taxrates/qc.htm',
 };
 const PROV = ['NL', 'PE', 'NS', 'NB', 'QC', 'ON', 'MB', 'SK', 'AB', 'BC', 'YT', 'NT', 'NU'];
 const NAME_TO_CODE = {
@@ -41,7 +44,7 @@ async function page(name) {
   return res.text();
 }
 
-const decode = (s) => s.replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&rsquo;/g, '’').replace(/&eacute;/g, 'é').replace(/&[a-z]+;/g, ' ');
+const decode = (s) => s.replace(/\uFEFF/g, '').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&rsquo;/g, '’').replace(/&eacute;/g, 'é').replace(/&[a-z]+;/g, ' ');
 const text = (h) => decode(h.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 const visible = (h) => h.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)[\s\S]*?<\/\1>/gi, '');
 const tables = (h) => [...visible(h).matchAll(/<table[\s\S]*?<\/table>/gi)].map((m) => m[0]);
@@ -114,6 +117,41 @@ export function parseQuebec(html) {
   return { year: Number(ym[1]), brackets };
 }
 
+/** TaxTips.ca Quebec page → { year, brackets, bpa } for `year`, or null if the page doesn't have that year yet.
+ *  Its tables put two years side by side: "2027 Taxable Income | 2027 Tax Rates | 2026 Taxable Income | …". */
+export function parseTaxTipsQuebec(html, year) {
+  const all = tables(html);
+  const caption = (t) => text(/<caption[^>]*>([\s\S]*?)<\/caption>/i.exec(t)?.[1] ?? '');
+  const find = (re) => { const t = all.find((x) => re.test(caption(x))); return t ? rows(t) : null; };
+  const columns = (t, label) => {
+    const head = t.find((r) => r.some((c) => new RegExp(`^\\d{4} ${label}`, 'i').test(c))) ?? problem(`TaxTips Quebec table without "${label}" headings`);
+    return head.map((c) => Number(/^(\d{4})/.exec(c)?.[1] ?? NaN));
+  };
+  const rt = find(/^Quebec Tax Rates/i) ?? problem('no "Quebec Tax Rates" table on the TaxTips page');
+  const ys = columns(rt, 'Taxable Income');
+  const col = ys.indexOf(year);
+  if (col < 0) return null;
+  const brackets = [];
+  for (const r of rt) {
+    if (r.length < ys.length || !/^(first|over)\b/i.test(r[col] ?? '')) continue;
+    const c = r[col], rate = pct(r[col + 1] ?? '');
+    let top;
+    if (/^first/i.test(c)) top = money(c);
+    else if (/up to/i.test(c)) top = money(c.split(/up to/i)[1]);
+    else top = null;
+    brackets.push([top, rate]);
+  }
+  if (brackets.length < 2 || brackets.at(-1)[0] !== null) problem('TaxTips Quebec brackets unreadable');
+  let bpa;
+  const bt = find(/^Quebec Basic Personal Amount/i);
+  if (bt) {
+    const bys = columns(bt, 'Personal Amount'), bc = bys.indexOf(year);
+    const row = bt.find((r) => r.length >= bys.length && /\$/.test(r[bc] ?? ''));
+    if (bc >= 0 && row) bpa = money(row[bc]);
+  }
+  return { year, brackets, ...(Number.isFinite(bpa) ? { bpa } : {}), source: 'TaxTips.ca' };
+}
+
 // ---------------------------------------------------------------- building the new tables
 
 const round = (n) => Math.round(n);
@@ -158,7 +196,9 @@ export function build(current, rates, limits, quebec) {
     if (p === 'QC') {
       if (quebec && String(quebec.year) === Y) {
         const f = isNewYear ? indexFactor(old.brackets, quebec.brackets) : 1;
-        year.provinces.QC = sameBrackets(old.brackets, quebec.brackets) ? old : carry(old, quebec.brackets, f, false);
+        let qc = sameBrackets(old.brackets, quebec.brackets) ? old : carry(old, quebec.brackets, f, false);
+        if (quebec.bpa && quebec.bpa !== qc.bpa) qc = { ...qc, bpa: quebec.bpa };
+        year.provinces.QC = qc;
       } else if (isNewYear) {
         // Revenu Québec hasn't published this year yet: index last year's figures like the federal ones for now.
         year.provinces.QC = carry(old, old.brackets.map(([top, r]) => [top === null ? null : round(top * fedFactor), r]), fedFactor, false);
@@ -238,11 +278,16 @@ export async function run() {
   const current = JSON.parse(readFileSync(FILE, 'utf8'));
   const status = { lastRun: now, result: 'unchanged', notes: [] };
   try {
-    const [r, l, q] = await Promise.all([page('rates'), page('limits'), page('qc').catch(() => null)]);
+    const [r, l] = await Promise.all([page('rates'), page('limits')]);
     const rates = parseRates(r);
     const limits = parseLimits(l);
+    const qcTries = [];
     let quebec = null;
-    try { quebec = q ? parseQuebec(q) : null; } catch (e) { status.notes.push(`Quebec page not read: ${e.message}`); }
+    try { quebec = parseQuebec(await page('qc')); } catch (e) { qcTries.push(`Revenu Québec: ${e.message}`); }
+    if (quebec?.year !== rates.year) {
+      try { quebec = parseTaxTipsQuebec(await page('qcTaxTips'), rates.year) ?? quebec; } catch (e) { qcTries.push(`TaxTips: ${e.message}`); }
+    }
+    if (quebec?.year !== rates.year && qcTries.length) status.notes.push(`Quebec ${rates.year} not read (${qcTries.join('; ')})`);
     const { tables, prevYear, notes } = build(current, rates, limits, quebec);
     checkAgainst(current.years[prevYear], tables.years[String(rates.year)], String(rates.year));
     checkLimits(current, tables);
@@ -255,9 +300,9 @@ export async function run() {
       status.result = 'updated';
       status.taxYears = Object.keys(tables.years);
     }
-    status.pageYear = rates.year; status.quebecYear = quebec?.year ?? null;
+    status.pageYear = rates.year; status.quebecYear = quebec?.year ?? null; status.quebecSource = quebec?.source ?? (quebec ? 'Revenu Québec' : null);
     writeFileSync('status.json', JSON.stringify(status, null, 2) + '\n');
-    console.log(`${status.result}: CRA ${rates.year}, Quebec ${quebec?.year ?? 'not read'}${status.notes.length ? `\n${status.notes.join('\n')}` : ''}`);
+    console.log(`${status.result}: CRA ${rates.year}, Quebec ${quebec ? `${quebec.year} (${status.quebecSource})` : 'not read'}${status.notes.length ? `\n${status.notes.join('\n')}` : ''}`);
     return status;
   } catch (e) {
     status.result = 'problem';

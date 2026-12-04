@@ -22,7 +22,9 @@ It reads three official pages:
 
 - CRA, *Current year tax rates and income brackets* (federal and the 12 other provinces and territories)
 - CRA, *MP, DB, RRSP, DPSP, ALDA, TFSA limits and YMPE* (RRSP and TFSA dollar limits)
-- Revenu Québec, *Income tax rates* (Quebec)
+- Revenu Québec, *Income tax rates* (Quebec). Its site shows automated readers a bot check, which the
+  updater never tries to get past; when that happens it reads Quebec's brackets and basic personal amount
+  from TaxTips.ca (*Quebec tax rates*) instead.
 
 Figures those pages don't list (basic personal amounts, Ontario surtax thresholds, phase-outs) are
 carried forward from the year before and indexed by how much that province's own brackets moved. If
