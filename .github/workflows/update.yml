@@ -1,0 +1,66 @@
+name: Update tax tables
+
+# Reads the CRA and Revenu Québec pages, and publishes new figures only if every check passes.
+# Weekly from November to March (when new years and limits come out), monthly the rest of the year.
+# Every run commits status.json, which also keeps GitHub from switching the schedule off.
+on:
+  schedule:
+    - cron: '23 10 * 1,2,3,11,12 1'
+    - cron: '23 10 1 4-10 *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['update.mjs', 'selftest.mjs', '.github/workflows/update.yml']
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency: update-tax-tables
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE_TITLE: Tax tables update needs a look
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Self-test (no internet)
+        run: node selftest.mjs
+
+      - name: Read the official pages
+        id: update
+        if: github.event_name != 'push'
+        continue-on-error: true
+        run: node update.mjs
+
+      - name: Save
+        if: github.event_name != 'push'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898283+github-actions[bot]@users.noreply.github.com'
+          msg=$(node -p "const s=require('./status.json'); s.result==='updated' ? 'New tax figures (tax years '+s.taxYears.join(', ')+')' : 'Check: '+s.result")
+          git add tax-tables.json status.json
+          git diff --cached --quiet || { git commit -m "$msg" && git push; }
+
+      - name: Open an issue if something needs a look
+        if: steps.update.outcome == 'failure'
+        run: |
+          open=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number --jq 'length')
+          if [ "$open" = "0" ]; then gh issue create --title "$ISSUE_TITLE" --body-file problem.md; fi
+
+      - name: Close it once a run works again
+        if: steps.update.outcome == 'success'
+        run: |
+          for n in $(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "The latest run worked, so this is fixed."
+          done
+
+      - name: Mark the run as failed
+        if: steps.update.outcome == 'failure'
+        run: exit 1

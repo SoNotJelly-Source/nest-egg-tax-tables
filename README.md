@@ -14,12 +14,30 @@ order). Nothing about the person using the app is sent; this repo holds public f
 Sources are listed in the file's `sources` field: mainly the CRA's yearly rate table and its
 RRSP/TFSA limits page, plus TaxTips.ca for basic personal amounts, Quebec and Ontario details.
 
-## Updating
+## How it stays current (automatic)
 
-1. In the app's repo, edit `shared/tax-tables.ts`: add the new year under `years`, update the limits,
-   and set `published` to today's date.
-2. Run `npm test` there.
-3. Run `npm run tax-tables -- <path to this repo>` and commit and push here.
+A scheduled GitHub Action (`.github/workflows/update.yml`) runs `update.mjs` every Monday from November
+to March, when new tax years and limits come out, and on the 1st of each month the rest of the year.
+It reads three official pages:
+
+- CRA, *Current year tax rates and income brackets* (federal and the 12 other provinces and territories)
+- CRA, *MP, DB, RRSP, DPSP, ALDA, TFSA limits and YMPE* (RRSP and TFSA dollar limits)
+- Revenu Québec, *Income tax rates* (Quebec)
+
+Figures those pages don't list (basic personal amounts, Ontario surtax thresholds, phase-outs) are
+carried forward from the year before and indexed by how much that province's own brackets moved. If
+Quebec hasn't published yet, its figures are an estimate (noted in the file's `estimated` field) until
+Revenu Québec does.
+
+Nothing is published unless every check passes: all 13 provinces and territories present, rates between
+3% and 40%, no rate jumping more than 3.5 points, thresholds moving no more than they plausibly can, past
+RRSP/TFSA limits never changed. If something looks wrong, the run changes nothing and opens an issue
+here; the apps keep using the figures they have. The issue closes itself after the next good run.
+
+`status.json` records the last run (and its commit keeps GitHub from pausing the schedule).
+`node selftest.mjs` checks the updater offline; it also runs on every change to the updater.
+
+Run it by hand: **Actions → Update tax tables → Run workflow**.
 
 Format: `schema` 1. Brackets are `[top of bracket in dollars, rate]`, with `null` as the top of the last
 bracket. Amounts are in dollars; rates are fractions (0.205 = 20.5%).
