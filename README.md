@@ -45,3 +45,9 @@ Format: `schema` 1. Brackets are `[top of bracket in dollars, rate]`, with `null
 bracket. Amounts are in dollars; rates are fractions (0.205 = 20.5%).
 
 These figures are for estimates only and are not tax advice.
+
+## Signature
+
+Every published `tax-tables.json` comes with `tax-tables.json.sig`, an Ed25519 signature over the file's exact bytes,
+made by `sign.mjs` with the repository secret `TABLES_SIGNING_KEY`. Alder Wealth has the public key built in and ignores
+a file whose signature doesn't check out. Public key (base64, raw 32 bytes): `DXx0Z8uYTJeLWrVJivLvzObqclsYaPhlvBmkFH9y5JI=`

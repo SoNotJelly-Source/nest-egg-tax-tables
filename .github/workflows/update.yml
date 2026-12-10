@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['update.mjs', 'selftest.mjs', '.github/workflows/update.yml']
+    paths: ['update.mjs', 'selftest.mjs', 'sign.mjs', '.github/workflows/update.yml']
 
 permissions:
   contents: write
@@ -39,13 +39,19 @@ jobs:
         continue-on-error: true
         run: node update.mjs
 
+      - name: Sign (so the app can tell the file came from here)
+        if: github.event_name != 'push'
+        env:
+          TABLES_SIGNING_KEY: ${{ secrets.TABLES_SIGNING_KEY }}
+        run: node sign.mjs
+
       - name: Save
         if: github.event_name != 'push'
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898283+github-actions[bot]@users.noreply.github.com'
           msg=$(node -p "const s=require('./status.json'); s.result==='updated' ? 'New tax figures (tax years '+s.taxYears.join(', ')+')' : 'Check: '+s.result")
-          git add tax-tables.json status.json
+          git add tax-tables.json tax-tables.json.sig status.json
           git diff --cached --quiet || { git commit -m "$msg" && git push; }
 
       - name: Open an issue if something needs a look
