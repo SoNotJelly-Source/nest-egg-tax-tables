@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "published": "2026-12-04",
+  "published": "2026-12-22",
   "sources": [
     "https://www.canada.ca/en/revenue-agency/services/tax/individuals/tax-rates-brackets/current-year.html",
     "https://www.canada.ca/en/revenue-agency/services/tax/registered-plans-administrators/pspa/mp-rrsp-dpsp-tfsa-limits-ympe.html",
@@ -79,7 +79,7 @@
               0.218
             ]
           ],
-          "bpa": 11188,
+          "bpa": 13094,
           "creditRate": 0.087
         },
         "PE": {
